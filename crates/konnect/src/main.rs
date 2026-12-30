@@ -182,6 +182,12 @@ async fn main() -> Result<()> {
         eager_toolsets: config.eager_toolsets,
     };
     let handler = McpHandler::new_with_config_resolution(server_config, config_resolution).await?;
+    if config.guided
+        || args.iter().any(|a| a == "--guided")
+        || std::env::var("KONNECT_GUIDED").as_deref() == Ok("1")
+    {
+        handler.enable_guided().await;
+    }
     match install::InstalledGuidanceProbe::for_current_user() {
         Ok(probe) => handler.set_guidance_probe(std::sync::Arc::new(probe)),
         Err(error) => tracing::warn!("guidance drift detection unavailable: {error:#}"),
@@ -296,7 +302,7 @@ fn print_help() {
     println!("MCP server for KiCad EDA with embedded guidance.\n");
     println!("USAGE:");
     println!("  konnect                  Start MCP server (pipe) or install (TTY)");
-    println!("  konnect [--client <client>] [--config <path>]");
+    println!("  konnect [--client <client>] [--config <path>] [--guided]");
     println!("  konnect init [--client <client>]");
     println!("  konnect uninstall [--client <client>]");
     println!("  konnect status [--client <client>]");

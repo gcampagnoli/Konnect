@@ -69,9 +69,10 @@ pub fn client_from_args(args: &[String]) -> Result<InstallClient> {
 }
 
 /// As [`client_from_args`], for the server invocation — which also carries
-/// `--config <path>`, parsed elsewhere in `main`.
+/// `--config <path>` and `--guided`, parsed elsewhere in `main`.
 pub fn client_from_server_args(args: &[String]) -> Result<InstallClient> {
-    client_from_args_allowing(args, &["--config"])
+    let args: Vec<String> = args.iter().filter(|a| *a != "--guided").cloned().collect();
+    client_from_args_allowing(&args, &["--config"])
 }
 
 /// `also` names options that take a value and that this parser should step
@@ -1207,6 +1208,13 @@ mod tests {
         InstallPaths {
             home: temp.path().to_path_buf(),
         }
+    }
+
+    #[test]
+    fn the_server_accepts_guided_and_subcommands_do_not() {
+        let argv = ["--guided".to_string()];
+        assert!(client_from_server_args(&argv).is_ok());
+        assert!(client_from_args(&argv).is_err());
     }
 
     #[test]

@@ -56,7 +56,7 @@ fn flag(node: &SexpNode, tag: &str, default: bool) -> bool {
     node.find_str(tag).map_or(default, |v| v == "yes")
 }
 
-fn properties(node: &SexpNode) -> BTreeMap<String, String> {
+pub(crate) fn properties(node: &SexpNode) -> BTreeMap<String, String> {
     node.find_all("property")
         .into_iter()
         .filter_map(|p| {

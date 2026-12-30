@@ -12,8 +12,8 @@ Compatibility notes for removed or narrowed arguments are recorded in
 
 ## Overview
 
-- **21 toolsets** organized into 10 categories
-- **239 registered tools** + **7 always-visible meta-tools** = **246 total**
+- **23 toolsets** organized into 10 categories
+- **262 registered tools** + **7 always-visible meta-tools** = **269 total**
 - **Discovery pattern**: the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~2K tokens instead of ~23K. The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<konnect dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
 
@@ -28,7 +28,7 @@ and Windows servers do not.
 
 | Tool | Purpose |
 |------|---------|
-| `list_toolboxes` | List all 21 toolsets with category, tool count, and whether each is currently loaded. The LLM's starting point. |
+| `list_toolboxes` | List all 23 toolsets with category, tool count, and whether each is currently loaded. The LLM's starting point. |
 | `load_toolset` | Load a toolset by name to expose its tools in `tools/list`. Returns the list of tools added. |
 | `unload_toolset` | Unload a toolset to prune its tools from `tools/list`. Use when switching tasks to keep context small. |
 | `get_active_toolsets` | Return the currently loaded toolsets and how many tools each provides. |
@@ -487,6 +487,47 @@ the router or relying on the KiCad ActionPlugin workflow.
 | `export_manufacturing_package` | Generate Gerbers, drill, fab-house BOM, and pick-and-place. JLCPCB assembly requires the exact board open with IPC enabled: native pad-box midpoints and board exports share a stable live snapshot, then versioned CPL corrections apply. Geometry and correction evidence remain separate; Component Placements preview is required. |
 | `validate_for_manufacturing` | Board pre-flight before ordering: checks outline, design rules, footprints, routing evidence, and complete DRC results. |
 | `estimate_cost` | Estimate total manufacturing cost from board dimensions, layers, and footprint count, with an itemized breakdown. |
+
+---
+
+## Guided workflow
+
+See [docs/GUIDED_WORKFLOW.md](docs/GUIDED_WORKFLOW.md).
+
+### `workflow` · 8 tools
+**Purpose:** Guided workflow tools offered in every phase.
+
+| Tool | Description |
+|------|-------------|
+| `project_state` | Open a project and report its phase, files, checkpoints and the tools of this phase. |
+| `phase_transition` | Move to the next phase once its checks pass, or back to an earlier one. |
+| `transaction_rollback` | Restore the design files from a checkpoint, or list the checkpoints. |
+| `query_graph` | Answer what is connected to what. Read-only. |
+| `pcb_shell` | Run one engine tool when no guided tool fits; takes a checkpoint. Runs no system commands. |
+| `catalog_search` | Find symbols, footprints, templates and catalog parts. Read-only. |
+| `datasheet_fetch` | Find a part's datasheet; downloads only when the user set `KONNECT_ALLOW_DATASHEET_DOWNLOAD=1`. |
+| `design_view` | Return a picture of the schematic or board. |
+
+### `workflow_phases` · 15 tools
+**Purpose:** Guided workflow tools of particular phases.
+
+| Tool | Description |
+|------|-------------|
+| `part_ground` | Record a part's pins and ratings with datasheet pages, and compare pin numbers with the symbol. |
+| `part_swap` | Replace a part, qualifying the new one first. |
+| `part_import` | Copy a downloaded symbol, footprint and 3D model into the project's library. |
+| `rules_declare` | Record requirements, rails, netclasses and design rules. |
+| `schematic_apply` | Place parts, connect pins, add and reuse sheets; a failed run is rolled back. |
+| `schematic_cleanup` | Tidy the drawing; a failed run is rolled back. |
+| `schematic_verify` | ERC, requirements, single-pin, shorted and orphan nets, sheet pins. |
+| `erc_waiver_audit` | List ERC findings and check each exclusion. |
+| `board_sync_stackup` | Bring the schematic, outline and stackup to the board. |
+| `placement_apply` | Place footprints. |
+| `placement_verify` | Score the placement and run the checks for entering routing. |
+| `routing_analyze` | Measure routes, clearances and geometry. Read-only. |
+| `routing_apply` | Tracks, vias, pours, differential pairs and the autorouter. |
+| `board_verify` | Refill zones and run KiCad's DRC with the manufacturing checks. |
+| `mfg_export_audit` | Re-check ERC, requirements and DRC, then write production files only if all pass. |
 
 ---
 

@@ -23,6 +23,10 @@ use tracing::{debug, info, warn};
 pub struct McpHandler {
     ctx: Arc<crate::tools::ToolContext>,
     reload: meta_tools::ReloadControl,
+    /// Guided mode: list and accept only the workflow tools.
+    guided: Arc<std::sync::atomic::AtomicBool>,
+    /// The client never re-reads `tools/list`, so guided mode lists all phases.
+    static_listing: Arc<std::sync::atomic::AtomicBool>,
     sse_senders: Arc<RwLock<Vec<mpsc::Sender<Event>>>>,
     /// Raw-JSON-line notification sinks for non-SSE transports (stdio). A
     /// server-initiated notification (e.g. tools/list_changed) must reach the
@@ -103,6 +107,8 @@ impl McpHandler {
         Ok(McpHandler {
             ctx,
             reload: meta_tools::ReloadControl::default(),
+            guided: Arc::default(),
+            static_listing: Arc::default(),
             sse_senders: Arc::new(RwLock::new(Vec::new())),
             notif_sinks: Arc::new(RwLock::new(Vec::new())),
             observer,
@@ -206,6 +212,8 @@ impl McpHandler {
             if name.is_empty() { "(unnamed)" } else { name }
         );
         if client_caches_tool_list(name) {
+            self.static_listing
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             tracing::info!(
                 "client caches its tool list; loading every toolset before the first tools/list"
             );
@@ -232,10 +240,16 @@ impl McpHandler {
             // ── Tool listing ───────────────────────────────────────────────
             "tools/list" => {
                 // Meta-tools (always visible) + all domain tools (pre-loaded at startup)
-                let mut tools = meta_tools::meta_tool_descriptions_for(self.reload.is_enabled());
-                for def in self.ctx.router.active_tools().await {
-                    tools.push(def.to_mcp_description());
-                }
+                let tools = if self.is_guided() {
+                    self.guided_listing()
+                } else {
+                    let mut tools =
+                        meta_tools::meta_tool_descriptions_for(self.reload.is_enabled());
+                    for def in self.ctx.router.active_tools().await {
+                        tools.push(def.to_mcp_description());
+                    }
+                    tools
+                };
                 let result = ListToolsResult {
                     tools,
                     next_cursor: None,
@@ -322,6 +336,21 @@ impl McpHandler {
         name: &str,
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
+        if self.is_guided() && !crate::tools::workflow::is_guided_tool(name) {
+            let message = format!(
+                "'{name}' is not offered in guided mode. Use the guided tools; pcb_shell runs \
+                 an engine tool when none fits."
+            );
+            let kind = ToolErrorKind::UnknownTool {
+                tool: name.to_string(),
+            };
+            return (
+                CallToolResult::error_kind(kind, message),
+                CallStatus::NotFound,
+                Some("unknown_tool".to_string()),
+            );
+        }
+
         // Meta-tools always win.
         if let Some(validator) = self.meta_input_validators.get(name) {
             if let Err(error) = validator.validate(args) {
@@ -384,6 +413,15 @@ impl McpHandler {
                     // Structured errors carry their own kind in the body; plain-text
                     // errors fall back to "handler_error" via extract_error_kind.
                     let error_kind = extract_error_kind(&result);
+                    // These change which phase's tools guided mode lists.
+                    if self.is_guided()
+                        && matches!(
+                            name,
+                            "project_state" | "phase_transition" | "transaction_rollback"
+                        )
+                    {
+                        self.notify_tools_list_changed().await;
+                    }
                     (result, status, error_kind)
                 }
                 // A missing argument is the caller's mistake, not the tool
@@ -493,6 +531,32 @@ impl McpHandler {
                 )
             }
         }
+    }
+
+    /// Offer only the guided workflow tools, filtered by the project's phase.
+    pub async fn enable_guided(&self) {
+        self.guided
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for toolset in ["workflow", "workflow_phases"] {
+            self.ctx.router.load(toolset).await;
+        }
+    }
+
+    fn is_guided(&self) -> bool {
+        self.guided.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn guided_listing(&self) -> Vec<McpToolDescription> {
+        let all = self
+            .static_listing
+            .load(std::sync::atomic::Ordering::Relaxed);
+        ["workflow", "workflow_phases"]
+            .iter()
+            .filter_map(|t| crate::router::registry::tools_for(t))
+            .flatten()
+            .filter(|def| crate::tools::workflow::listed(&self.ctx, def.name, all))
+            .map(|def| def.to_mcp_description())
+            .collect()
     }
 
     async fn notify_tools_list_changed(&self) {

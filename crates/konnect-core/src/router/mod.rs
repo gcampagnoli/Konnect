@@ -203,6 +203,17 @@ mod tests {
                         "copy_routing_pattern/properties/net_map" |
                         "apply_template/properties/net_mappings" |
                         "qualify_part/properties/limits" |
+                        "part_swap/properties/steps/items/properties/args" |
+                        "rules_declare/properties/steps/items/properties/args" |
+                        "query_graph/properties/steps/items/properties/args" |
+                        "catalog_search/properties/steps/items/properties/args" |
+                        "schematic_apply/properties/steps/items/properties/args" |
+                        "schematic_cleanup/properties/steps/items/properties/args" |
+                        "board_sync_stackup/properties/steps/items/properties/args" |
+                        "placement_apply/properties/steps/items/properties/args" |
+                        "routing_analyze/properties/steps/items/properties/args" |
+                        "routing_apply/properties/steps/items/properties/args" |
+                        "pcb_shell/properties/args" |
                         "qualify_part/properties/candidates/items/properties/facts"
                     ),
                         "unreviewed open input record: {path}"

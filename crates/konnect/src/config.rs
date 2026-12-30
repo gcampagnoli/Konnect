@@ -59,6 +59,11 @@ pub struct Config {
     /// cannot help because it only fires once a call is actually attempted.
     #[serde(default)]
     pub eager_toolsets: bool,
+
+    /// Guided mode: offer only the 23 workflow tools, filtered by the
+    /// project's phase. Also enabled by `--guided` or `KONNECT_GUIDED=1`.
+    #[serde(default)]
+    pub guided: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -257,6 +262,7 @@ impl Default for Config {
             log_level: default_log_level(),
             auto_load_toolsets: false,
             eager_toolsets: false,
+            guided: false,
         }
     }
 }

@@ -16,20 +16,32 @@ fn tools_dir() -> PathBuf {
         .join("konnect-core/src/tools")
 }
 
-fn tool_sources() -> Vec<(PathBuf, String)> {
-    let mut sources = std::fs::read_dir(tools_dir())
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir)
         .expect("read tools source directory")
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+    {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn tool_sources() -> Vec<(PathBuf, String)> {
+    let mut paths = Vec::new();
+    rust_files(&tools_dir(), &mut paths);
+    paths.sort();
+    paths
+        .into_iter()
         .map(|path| {
             let source = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             (path, source)
         })
-        .collect::<Vec<_>>();
-    sources.sort_by(|a, b| a.0.cmp(&b.0));
-    sources
+        .collect()
 }
 
 /// Locate the handler named in a tool's registration. Registrations all call a

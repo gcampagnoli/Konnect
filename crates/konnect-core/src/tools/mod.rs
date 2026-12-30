@@ -57,6 +57,7 @@ mod schematic_placement_tests;
 pub mod svg_import;
 pub mod templates;
 pub mod verification;
+pub mod workflow;
 
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::router::ToolRouter;
@@ -268,6 +269,8 @@ pub struct ToolContext {
     /// Boards positively observed open through IPC during this server process.
     /// Sticky state prevents an unsafe file fallback after KiCad disappears.
     pub(crate) board_session: board_session::BoardSessionMemory,
+    /// The project the guided workflow tools act on.
+    pub(crate) workflow: workflow::Session,
     /// Which configuration file configured this process, captured at startup
     /// and reported read-only by `get_installation_info` (#419). Defaults to
     /// `unavailable` so a caller that does not track the load reports absence
@@ -288,6 +291,7 @@ impl ToolContext {
             observer: crate::observability::CallObserver::new(None),
             jlcpcb_cache: QueryCache::default(),
             board_session: board_session::BoardSessionMemory::default(),
+            workflow: workflow::Session::default(),
             config_resolution: crate::config_resolution::ConfigResolution::unavailable(),
             guidance: std::sync::OnceLock::new(),
         }
@@ -306,6 +310,7 @@ impl ToolContext {
             observer,
             jlcpcb_cache: QueryCache::default(),
             board_session: board_session::BoardSessionMemory::default(),
+            workflow: workflow::Session::default(),
             config_resolution: crate::config_resolution::ConfigResolution::unavailable(),
             guidance: std::sync::OnceLock::new(),
         }

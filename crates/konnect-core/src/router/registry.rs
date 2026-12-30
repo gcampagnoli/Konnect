@@ -146,6 +146,18 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
         category: "manufacturing",
         tool_count: 3,
     },
+    ToolsetMeta {
+        name: "workflow",
+        description: "Guided workflow, every phase: open a project, move between phases, roll back, query, search, view",
+        category: "workflow",
+        tool_count: 8,
+    },
+    ToolsetMeta {
+        name: "workflow_phases",
+        description: "Guided workflow, per phase: schematic, verification, board setup, routing and manufacturing actions",
+        category: "workflow",
+        tool_count: 15,
+    },
 ];
 
 static TOOL_CATALOGUE: OnceLock<HashMap<&'static str, Vec<ToolDef>>> = OnceLock::new();
@@ -192,6 +204,8 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
         "config" => Some(config::tools()),
         "design_review" => Some([design_review::tools(), requirements::tools()].concat()),
         "templates" => Some(templates::tools()),
+        "workflow" => Some(workflow::tools()),
+        "workflow_phases" => Some(workflow::phase_tools()),
         "manufacturing" => Some(manufacturing::tools()),
         _ => None,
     }
