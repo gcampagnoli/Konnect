@@ -201,7 +201,9 @@ mod tests {
                         "edit_schematic_component/properties/field_placements" |
                         "batch_edit_schematic_components/properties/edits/items/properties/fields" |
                         "copy_routing_pattern/properties/net_map" |
-                        "apply_template/properties/net_mappings"
+                        "apply_template/properties/net_mappings" |
+                        "qualify_part/properties/limits" |
+                        "qualify_part/properties/candidates/items/properties/facts"
                     ),
                         "unreviewed open input record: {path}"
                     );

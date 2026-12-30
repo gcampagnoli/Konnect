@@ -2702,7 +2702,7 @@ fn rewrite_instance_references(
     Ok((apply_edits(content.to_string(), edits), count))
 }
 
-async fn handle_edit_schematic_component(
+pub(crate) async fn handle_edit_schematic_component(
     args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {

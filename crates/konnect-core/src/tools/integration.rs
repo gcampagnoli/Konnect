@@ -183,7 +183,7 @@ fn default_jlcpcb_db_path() -> PathBuf {
     }
 }
 
-fn resolve_db_path(args: &serde_json::Value, ctx: &ToolContext) -> PathBuf {
+pub(crate) fn resolve_db_path(args: &serde_json::Value, ctx: &ToolContext) -> PathBuf {
     if let Some(p) = args["output_path"].as_str() {
         return PathBuf::from(p);
     }
