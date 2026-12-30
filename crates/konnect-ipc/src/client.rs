@@ -2444,19 +2444,33 @@ impl KiCadIpcClient {
     /// Wait for the bound board to accept reads after an asynchronous operation.
     /// Only KiCad's explicit AS_BUSY response is retried; mutations are never replayed.
     pub fn wait_for_board_ready(&self, timeout: std::time::Duration) -> Result<()> {
+        self.retry_while_busy(timeout, || self.get_board_document())
+            .map(drop)
+            .context("board readiness could not be established")
+    }
+
+    /// Run `request`, sending it again while KiCad answers AS_BUSY.
+    ///
+    /// AS_BUSY is a refusal: KiCad did not act, so this repeats nothing that
+    /// was applied. Every other error, including an unknown outcome, is
+    /// returned at once. `request` must be a single IPC mutation or reads only.
+    pub fn retry_while_busy<T>(
+        &self,
+        timeout: std::time::Duration,
+        request: impl Fn() -> Result<T>,
+    ) -> Result<T> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            match self.get_board_document() {
-                Ok(_) => return Ok(()),
-                Err(error) => {
-                    let busy = ApiStatusError::from_error(&error).is_some_and(|status| {
+            match request() {
+                Err(error)
+                    if ApiStatusError::from_error(&error).is_some_and(|status| {
                         status.code == kiapi::common::ApiStatusCode::AsBusy as i32
-                    });
-                    if !busy || std::time::Instant::now() >= deadline {
-                        return Err(error.context("board readiness could not be established"));
-                    }
+                    }) && std::time::Instant::now() < deadline =>
+                {
+                    tracing::debug!("KiCad is busy; sending the request again");
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
+                outcome => return outcome,
             }
         }
     }

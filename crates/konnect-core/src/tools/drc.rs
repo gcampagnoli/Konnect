@@ -87,7 +87,7 @@ pub(crate) async fn refill(
     let path = board.to_path_buf();
     let result = with_board_ipc_classified(ctx, board, move |client, _| {
         Ok(client
-            .refill_zones()
+            .retry_while_busy(READY_TIMEOUT, || client.refill_zones())
             .and_then(|()| client.wait_for_board_ready(READY_TIMEOUT))
             .map_err(|error| uncertain(&path, "refill_zones", error)))
     })
@@ -150,13 +150,16 @@ pub(crate) async fn run(
         let path = board.to_path_buf();
         let synchronized = with_board_ipc_classified(ctx, board, move |client, _| {
             let operation = || -> anyhow::Result<String> {
+                // KiCad can answer reads and still be too busy for the next
+                // request, so each one is sent again if it is refused as busy.
                 if refill {
-                    client.refill_zones()?;
+                    client.retry_while_busy(READY_TIMEOUT, || client.refill_zones())?;
                     client.wait_for_board_ready(READY_TIMEOUT)?;
                 }
-                client.save_board()?;
+                client.retry_while_busy(READY_TIMEOUT, || client.save_board())?;
                 client.wait_for_board_ready(READY_TIMEOUT)?;
-                let live = client.save_document_to_string()?;
+                let live =
+                    client.retry_while_busy(READY_TIMEOUT, || client.save_document_to_string())?;
                 let saved = std::fs::read_to_string(&path)?;
                 let mut live_tree = konnect_sexp::parse_sexp(&live)?;
                 let mut saved_tree = konnect_sexp::parse_sexp(&saved)?;
@@ -314,6 +317,7 @@ mod tests {
     fn mock(board: &Path, commands: Arc<Mutex<Vec<String>>>, mode: &'static str) -> MockIpcServer {
         let path = board.to_path_buf();
         let busy = Arc::new(Mutex::new(false));
+        let rejected_once = std::sync::atomic::AtomicBool::new(false);
         MockIpcServer::spawn("drc-sync", move |request| {
             let command = request.message.unwrap();
             let name = command.type_url.rsplit('/').next().unwrap().to_string();
@@ -322,6 +326,13 @@ mod tests {
                 if mode != "busy-forever" {
                     *busy.lock().unwrap() = false;
                 }
+                return response(None, true);
+            }
+            // `busy-<Command>` answers AS_BUSY to the first such command only.
+            let busy_for = mode.strip_prefix("busy-").unwrap_or_default();
+            if name.rsplit('.').next() == Some(busy_for)
+                && !rejected_once.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
                 return response(None, true);
             }
             let document = |filename: &str| kiapi::common::types::DocumentSpecifier {
@@ -597,6 +608,37 @@ mod tests {
         }
         normalize_snapshot_metadata(&mut b);
         assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn served_drc_sends_again_what_a_busy_kicad_rejected() {
+        for (mode, command) in [
+            ("busy-RefillZones", "RefillZones"),
+            ("busy-SaveDocument", "SaveDocument"),
+            ("busy-SaveDocumentToString", "SaveDocumentToString"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("clock.kicad_pcb");
+            std::fs::write(&board, OLD).unwrap();
+            let executable = cli_fixture(dir.path(), &board);
+            let commands = Arc::new(Mutex::new(Vec::new()));
+            let server = mock(&board, commands.clone(), mode);
+            let result = call(
+                "run_drc",
+                &board,
+                server.address(),
+                &executable,
+                json!({"sync_live_board":true,"refill_zones":true}),
+            )
+            .await;
+            assert_eq!(result["isError"], false, "{mode}: {result}");
+            let seen = commands.lock().unwrap();
+            let sent = seen
+                .iter()
+                .filter(|s| s.rsplit('.').next() == Some(command))
+                .count();
+            assert_eq!(sent, 2, "{mode}: {seen:?}");
+        }
     }
 
     #[tokio::test]
