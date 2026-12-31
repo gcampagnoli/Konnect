@@ -1,5 +1,12 @@
 <a name="top"></a>
 
+> **This is an unofficial fork of [mixelpixx/Konnect](https://github.com/mixelpixx/Konnect),
+> modified from December 2026 and kept open source under the AGPL-3.0.** It is not
+> affiliated with Konnect-EDA or Orchis.ai. It adds via editing, design variants,
+> silkscreen tidying, design requirements and a
+> [phase-gated guided workflow](docs/GUIDED_WORKFLOW.md) with a draft mode. The text
+> below is the original project's.
+
 <div align="center">
 
 <img src="resources/images/KiCAD-MCP-Server-rust.svg" alt="KiCAD-MCP-Server Logo" height="240" />
