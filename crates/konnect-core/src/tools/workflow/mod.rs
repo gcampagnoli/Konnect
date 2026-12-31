@@ -394,18 +394,18 @@ async fn handle_transaction_rollback(
     Ok(CallToolResult::json(&body))
 }
 
-/// Engine tools whose output a fabricator or assembler would build from.
+/// Engine tools whose output a fabricator or assembler would build from, which
+/// a draft refuses. Plain Gerbers are not among them: a draft may plot them.
 fn is_production_export(tool: &str) -> bool {
-    tool.starts_with("export_gerber")
-        || matches!(
-            tool,
-            "export_manufacturing_package"
-                | "export_position_file"
-                | "export_bom"
-                | "export_ipc2581"
-                | "export_odb"
-                | "export_gencad"
-        )
+    matches!(
+        tool,
+        "export_manufacturing_package"
+            | "export_position_file"
+            | "export_bom"
+            | "export_ipc2581"
+            | "export_odb"
+            | "export_gencad"
+    )
 }
 
 /// Run a guided tool's `steps` in order, stopping at the first failure.
@@ -576,7 +576,8 @@ async fn handle_pcb_shell(args: Value, ctx: Arc<ToolContext>) -> anyhow::Result<
             format!("{tool} writes production files, which a draft never does"),
         ));
     }
-    if tool == "export_manufacturing_package" || tool.starts_with("export_gerber") {
+    let gerber_outside_draft = state.draft_from.is_none() && tool.starts_with("export_gerber");
+    if tool == "export_manufacturing_package" || gerber_outside_draft {
         return Ok(refuse(
             "pcb_shell",
             "production files are written by mfg_export_audit".into(),
@@ -793,7 +794,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "to": { "type": "string", "enum": ["schematic", "verification", "board_setup", "routing", "manufacturing"] },
                     "accept_incomplete_requirements": { "type": "string", "description": "The user's reason for going on although requirements are INCOMPLETE; recorded. Never accepts a FAIL." },
-                    "draft": { "type": "boolean", "description": "true starts a draft: only when the user asks for a rough layout. A draft never reaches manufacturing or writes production files. false leaves it, with 'to' no later than the last phase really passed. Omit to stay as is." }
+                    "draft": { "type": "boolean", "description": "true starts a draft: only when the user asks for a rough layout. A draft never reaches manufacturing or writes a production package; Gerbers can still be plotted with pcb_shell. false leaves it, with 'to' no later than the last phase really passed. Omit to stay as is." }
                 },
                 "required": ["to"]
             }),

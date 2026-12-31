@@ -211,6 +211,28 @@ async fn a_draft_reports_the_checks_instead_of_stopping() {
 }
 
 #[tokio::test]
+async fn gerbers_can_be_plotted_in_a_draft_only() {
+    let ctx = context();
+    let dir = project().await;
+    let args = json!({ "tool": "export_gerber", "args": {}, "reason": "test" });
+    let root = dir.path().join("amp");
+    let (error, body) = call(&ctx, "project_state", json!({ "project": root })).await;
+    assert!(!error, "{body}");
+    let (error, body) = call(&ctx, "pcb_shell", args.clone()).await;
+    assert!(
+        error && body.to_string().contains("mfg_export_audit"),
+        "{body}"
+    );
+    open_in_draft(&ctx, &dir).await;
+    let (_, body) = call(&ctx, "pcb_shell", args).await;
+    let said = body.to_string();
+    assert!(
+        !said.contains("mfg_export_audit") && !said.contains("which a draft never does"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
 async fn a_draft_never_writes_production_files() {
     let ctx = context();
     let dir = project().await;
@@ -221,7 +243,6 @@ async fn a_draft_never_writes_production_files() {
         "export_ipc2581",
         "export_odb",
         "export_gencad",
-        "export_gerber",
         "export_manufacturing_package",
     ] {
         let args = json!({ "tool": tool, "args": {}, "reason": "test" });
