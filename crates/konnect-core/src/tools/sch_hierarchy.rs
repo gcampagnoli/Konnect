@@ -105,8 +105,9 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "edit_sheet",
-            "Rename, resize, reposition, or repoint (Sheetfile) an existing sheet. Provide \
-             at least one of: new_name, new_file, or both x+y, or both width+height. Does \
+            "Rename, resize, reposition, or repoint (Sheetfile) an existing sheet, or edit its \
+             custom fields. Provide at least one of: new_name, new_file, fields, remove_fields, \
+             both x+y, or both width+height. Does \
              NOT rename the child file on disk when new_file is given — it only repoints \
              the reference; the file itself must already exist at that path.",
             json!({
@@ -116,6 +117,16 @@ pub fn tools() -> Vec<ToolDef> {
                     "sheet_name": { "type": "string", "description": "Current Sheetname to look up" },
                     "new_name": { "type": "string" },
                     "new_file": { "type": "string" },
+                    "fields": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Custom sheet fields to add or update, e.g. {\"GAIN\": \"20dB\"}. An existing field keeps its position and visibility; a new one is hidden. Sheetname and Sheetfile are set with new_name and new_file."
+                    },
+                    "remove_fields": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Custom sheet fields to delete. A name the sheet does not have changes nothing."
+                    },
                     "x": { "type": "number" }, "y": { "type": "number" },
                     "width": { "type": "number", "exclusiveMinimum": 0 }, "height": { "type": "number", "exclusiveMinimum": 0 },
                     "project_name": { "type": "string", "description": PROJECT_NAME_DESC }
@@ -713,6 +724,73 @@ fn next_free_page(parent: &cse::Schematic, project_name: &str) -> u32 {
     max_page + 1
 }
 
+/// The two properties every sheet has, under their current and pre-7 names.
+/// Everything else on a sheet is a custom field.
+fn is_builtin_sheet_field(name: &str) -> bool {
+    ["Sheetname", "Sheetfile", "Sheet name", "Sheet file"]
+        .iter()
+        .any(|builtin| name.eq_ignore_ascii_case(builtin))
+}
+
+/// Fields to set, as name and value, and names of fields to remove.
+type SheetFieldEdits = (Vec<(String, String)>, Vec<String>);
+
+/// The `fields` and `remove_fields` of an `edit_sheet` call, checked before
+/// anything is touched.
+fn sheet_field_edits(args: &Value) -> Result<SheetFieldEdits, String> {
+    fn custom(name: &str) -> Result<String, String> {
+        if name.trim().is_empty() {
+            return Err("a sheet field needs a name".into());
+        }
+        if is_builtin_sheet_field(name) {
+            return Err(format!(
+                "'{name}' is set with new_name or new_file, not as a field"
+            ));
+        }
+        Ok(name.to_string())
+    }
+    let mut set = Vec::new();
+    match &args["fields"] {
+        Value::Null => {}
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| format!("field '{name}' must be a string"))?;
+                set.push((custom(name)?, value.to_string()));
+            }
+        }
+        _ => return Err("fields must be an object of name: value".into()),
+    }
+    let mut remove = Vec::new();
+    match &args["remove_fields"] {
+        Value::Null => {}
+        Value::Array(names) => {
+            for name in names {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| "remove_fields takes field names".to_string())?;
+                if set.iter().any(|(set, _)| set == name) {
+                    return Err(format!("'{name}' is both set and removed"));
+                }
+                remove.push(custom(name)?);
+            }
+        }
+        _ => return Err("remove_fields must be a list of names".into()),
+    }
+    Ok((set, remove))
+}
+
+/// A hidden custom field, placed at the sheet's corner so that showing it later
+/// does not throw it to the page origin.
+fn new_sheet_field(name: &str, value: &str, x: f64, y: f64) -> anyhow::Result<cse::Property> {
+    let at = cse::sexp::parser::parse(&format!("(at {x} {y} 0)"))?;
+    let effects = cse::sexp::parser::parse("(effects (font (size 1.27 1.27)) (hide yes))")?;
+    let mut property = cse::Property::new(name, value);
+    property.sub_nodes = vec![at, effects];
+    Ok(property)
+}
+
 fn sheet_json(sheet: &cse::Sheet, project_name: &str) -> Value {
     let (x, y) = sheet.position();
     json!({
@@ -724,6 +802,12 @@ fn sheet_json(sheet: &cse::Sheet, project_name: &str) -> Value {
         "width": sheet.width,
         "height": sheet.height,
         "page": sheet.page(project_name),
+        "fields": sheet
+            .properties
+            .iter()
+            .filter(|p| !is_builtin_sheet_field(&p.name))
+            .map(|p| (p.name.clone(), json!(p.value)))
+            .collect::<serde_json::Map<_, _>>(),
         "pins": sheet.pins.iter().map(|p| {
             let (px, py) = p.position();
             json!({ "name": p.name, "pin_type": p.pin_type, "x": px, "y": py })
@@ -1286,6 +1370,11 @@ async fn handle_edit_sheet(args: &Value, _ctx: &ToolContext) -> anyhow::Result<C
         Err(error) => return Ok(error),
     };
 
+    let (set_fields, remove_fields) = match sheet_field_edits(args) {
+        Ok(edits) => edits,
+        Err(error) => return Ok(CallToolResult::error(error)),
+    };
+
     let before = read_consistent(&sch_path)?;
     let mut sch = cse::Schematic::load(&sch_path)?;
     let sheet = match sch.sheets.by_name_mut(&sheet_name) {
@@ -1333,9 +1422,40 @@ async fn handle_edit_sheet(args: &Value, _ctx: &ToolContext) -> anyhow::Result<C
         }
     }
 
+    // After the move, so that a new field lands where the box ends up.
+    let mut fields_changed = false;
+    if !set_fields.is_empty() {
+        requested.push("fields");
+    }
+    for (name, value) in &set_fields {
+        match sheet.property(name) {
+            Some(current) if current == value => continue,
+            Some(_) => sheet.set_property(name, value),
+            None => {
+                let (x, y) = sheet.position();
+                sheet.properties.push(new_sheet_field(name, value, x, y)?);
+            }
+        }
+        fields_changed = true;
+    }
+    if fields_changed {
+        changed.push("fields");
+    }
+    if !remove_fields.is_empty() {
+        requested.push("remove_fields");
+        let held = sheet.properties.len();
+        sheet
+            .properties
+            .retain(|p| !remove_fields.contains(&p.name));
+        if sheet.properties.len() != held {
+            changed.push("remove_fields");
+        }
+    }
+
     if requested.is_empty() {
         return Ok(CallToolResult::error(
-            "No fields to change — provide at least one of: new_name, new_file, x+y, width+height",
+            "No fields to change — provide at least one of: new_name, new_file, fields, \
+             remove_fields, x+y, width+height",
         ));
     }
 
@@ -2662,6 +2782,64 @@ mod tests {
         assert_eq!(body["error"]["field"], "width");
         assert_eq!(std::fs::read_to_string(&root).unwrap(), before);
         assert!(!child.exists());
+    }
+
+    #[tokio::test]
+    async fn edit_sheet_writes_updates_and_removes_custom_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("root.kicad_sch");
+        std::fs::write(
+            &path,
+            concat!(
+                "(kicad_sch\n\t(version 20250114)\n\t(generator \"eeschema\")\n",
+                "\t(uuid \"00000000-0000-0000-0000-000000000000\")\n\t(paper \"A4\")\n",
+                "\t(lib_symbols)\n\t(sheet\n\t\t(at 50 50)\n\t\t(size 20 20)\n",
+                "\t\t(uuid \"11111111-1111-1111-1111-111111111111\")\n",
+                "\t\t(property \"Sheetname\" \"CH2\" (at 50 49 0))\n",
+                "\t\t(property \"Sheetfile\" \"ch.kicad_sch\" (at 50 71 0))\n",
+                "\t\t(property \"GAIN\" \"10\" (at 52 55 0) (effects (font (size 2 2))))\n",
+                "\t)\n)\n",
+            ),
+        )
+        .unwrap();
+        let ctx = test_ctx();
+        let edit = |extra: Value| {
+            let mut args = json!({ "schematic": path, "sheet_name": "CH2" });
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            args
+        };
+        let field = |name: &str| {
+            let sch = cse::Schematic::load(&path).unwrap();
+            let sheet = sch.sheets.by_name("CH2").unwrap();
+            sheet.property(name).map(str::to_string)
+        };
+
+        let args = edit(json!({ "fields": { "GAIN": "20", "R_SET": "4k7 \"1%\"" } }));
+        let result = handle_edit_sheet(&args, &ctx).await.unwrap();
+        assert!(!result.is_error, "{:?}", result.content);
+        assert_eq!(field("GAIN").as_deref(), Some("20"));
+        assert_eq!(field("R_SET").as_deref(), Some("4k7 \"1%\""));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("(size 2 2)"), "{written}");
+
+        let args = edit(json!({ "remove_fields": ["R_SET", "ABSENT"] }));
+        let result = handle_edit_sheet(&args, &ctx).await.unwrap();
+        assert!(!result.is_error, "{:?}", result.content);
+        assert_eq!(field("R_SET"), None);
+        assert_eq!(field("GAIN").as_deref(), Some("20"));
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        for refused in [
+            json!({ "fields": { "Sheetfile": "other.kicad_sch" } }),
+            json!({ "remove_fields": ["Sheetname"] }),
+            json!({ "fields": { "GAIN": 3 } }),
+        ] {
+            let result = handle_edit_sheet(&edit(refused), &ctx).await.unwrap();
+            assert!(result.is_error);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 
     #[tokio::test]
