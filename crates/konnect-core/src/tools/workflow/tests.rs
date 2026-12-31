@@ -173,3 +173,107 @@ fn a_rendered_png_is_sent_as_a_picture_not_as_text() {
     assert_eq!(body, json!({ "height_px": 10 }));
     assert!(take_png(&mut body).is_none());
 }
+
+async fn open_in_draft(ctx: &Arc<ToolContext>, dir: &tempfile::TempDir) {
+    let root = dir.path().join("amp");
+    let (error, body) = call(ctx, "project_state", json!({ "project": root })).await;
+    assert!(!error, "{body}");
+    let (error, body) = call(
+        ctx,
+        "phase_transition",
+        json!({ "to": "schematic", "draft": true }),
+    )
+    .await;
+    assert!(!error, "{body}");
+    assert_eq!(body["draft"], true);
+}
+
+/// An empty project fails every gate, so reaching routing proves they only report.
+#[tokio::test]
+async fn a_draft_reports_the_checks_instead_of_stopping() {
+    let ctx = context();
+    let dir = project().await;
+    open_in_draft(&ctx, &dir).await;
+    for to in ["verification", "board_setup", "routing"] {
+        let (error, body) = call(&ctx, "phase_transition", json!({ "to": to })).await;
+        assert!(!error, "{body}");
+        assert_eq!(body["phase"], to);
+        assert_eq!(body["draft"], true);
+        assert!(
+            body["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["status"] != "pass"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_draft_never_writes_production_files() {
+    let ctx = context();
+    let dir = project().await;
+    open_in_draft(&ctx, &dir).await;
+    for tool in [
+        "export_position_file",
+        "export_bom",
+        "export_ipc2581",
+        "export_odb",
+        "export_gencad",
+        "export_gerber",
+        "export_manufacturing_package",
+    ] {
+        let args = json!({ "tool": tool, "args": {}, "reason": "test" });
+        let (error, body) = call(&ctx, "pcb_shell", args).await;
+        assert!(
+            error && body.to_string().contains("draft"),
+            "{tool}: {body}"
+        );
+    }
+    for to in ["verification", "board_setup", "routing"] {
+        call(&ctx, "phase_transition", json!({ "to": to })).await;
+    }
+    let (error, body) = call(&ctx, "phase_transition", json!({ "to": "manufacturing" })).await;
+    assert!(error && body.to_string().contains("draft"), "{body}");
+}
+
+#[tokio::test]
+async fn leaving_a_draft_does_not_keep_the_phases_it_skipped_to() {
+    let ctx = context();
+    let dir = project().await;
+    open_in_draft(&ctx, &dir).await;
+    call(&ctx, "phase_transition", json!({ "to": "verification" })).await;
+
+    let stay = json!({ "to": "verification", "draft": false });
+    let (error, body) = call(&ctx, "phase_transition", stay).await;
+    assert!(error, "{body}");
+
+    let out = json!({ "to": "schematic", "draft": false });
+    let (error, body) = call(&ctx, "phase_transition", out).await;
+    assert!(!error, "{body}");
+    assert_eq!(body["phase"], "schematic");
+    assert_eq!(body["draft"], false);
+    // The gates block again.
+    let (error, body) = call(&ctx, "phase_transition", json!({ "to": "verification" })).await;
+    assert!(error, "{body}");
+}
+
+#[tokio::test]
+async fn rolling_back_to_a_draft_checkpoint_is_a_draft_again() {
+    let ctx = context();
+    let dir = project().await;
+    open_in_draft(&ctx, &dir).await;
+    call(&ctx, "phase_transition", json!({ "to": "verification" })).await;
+    let (_, body) = call(&ctx, "phase_transition", json!({ "to": "board_setup" })).await;
+    // Taken on leaving verification, inside the draft.
+    let checkpoint = body["checkpoint"].clone();
+    let out = json!({ "to": "schematic", "draft": false });
+    call(&ctx, "phase_transition", out).await;
+
+    let back = json!({ "checkpoint": checkpoint });
+    let (error, body) = call(&ctx, "transaction_rollback", back).await;
+    assert!(!error, "{body}");
+    assert_eq!(body["phase"], "verification");
+    assert_eq!(body["draft"], true);
+}

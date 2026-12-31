@@ -23,6 +23,9 @@ pub struct Manifest {
     pub label: String,
     pub created_ms: u128,
     pub phase: String,
+    /// The workflow's draft state when the copy was taken.
+    #[serde(default)]
+    pub draft_from: Option<super::Phase>,
     /// Project-relative path (with `/`) and SHA-256.
     pub files: Vec<(String, String)>,
 }
@@ -115,6 +118,7 @@ pub fn create(project: &Path, label: &str, phase: &str) -> Result<Manifest> {
         label,
         created_ms,
         phase: phase.to_string(),
+        draft_from: super::load_state(project)?.draft_from,
         files,
     };
     std::fs::write(

@@ -33,6 +33,21 @@ absent can be accepted with `accept_incomplete_requirements` and the user's
 reason, which is recorded; a `FAIL` cannot. `mfg_export_audit` runs the
 manufacturing checks again before writing any file.
 
+## Draft
+
+For a rough layout ("I only want to size the board"), call `phase_transition`
+with `draft: true`. It is meant to be used only when the user asks for it.
+
+- The gates still run and their results are returned, but none of them blocks.
+  Phases are still passed one at a time.
+- A draft never writes production files: the `manufacturing` phase and
+  `mfg_export_audit` are refused, and so are the Gerber, position, BOM,
+  IPC-2581, ODB++ and GenCAD exports through `pcb_shell`. Other exports, such as
+  PDF, SVG, DXF and 3D, stay available.
+- `draft: false` leaves the draft. The design changes stay, but the phase goes
+  back to the last one whose gates were really passed, or earlier.
+- Every state reply says `draft: true` or `false`, and checkpoints remember it.
+
 ## Steps
 
 The action tools take `steps: [{"op": ..., "args": {...}}]`, where `op` is an

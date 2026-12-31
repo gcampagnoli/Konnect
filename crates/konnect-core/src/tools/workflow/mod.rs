@@ -75,6 +75,11 @@ impl Session {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub phase: Phase,
+    /// Set while the project is a draft, a rough layout: the gates report
+    /// instead of blocking and no production file is written. Holds the latest
+    /// phase whose gates were really passed.
+    #[serde(default)]
+    pub draft_from: Option<Phase>,
     #[serde(default)]
     pub history: Vec<Value>,
 }
@@ -253,6 +258,7 @@ fn describe_state(project: &Project, state: &State) -> Value {
         "phase": state.phase.name(),
         "next_phase": PHASES.iter().find(|p| **p > state.phase).map(|p| p.name()),
         "tools_in_this_phase": tools,
+        "draft": state.draft_from.is_some(),
         "recent_checkpoints": checkpoints,
         "recent_history": state.history.iter().rev().take(5).collect::<Vec<_>>(),
         "kicad_lock_files": checkpoint::lock_files(&project.dir),
@@ -289,8 +295,26 @@ async fn handle_phase_transition(
     let to: Phase = serde_json::from_value(args["to"].clone())?;
     let from = state.phase;
     let index = |p: Phase| PHASES.iter().position(|x| *x == p).unwrap_or(0);
-    if to == from {
+    let draft = args["draft"]
+        .as_bool()
+        .unwrap_or(state.draft_from.is_some());
+    if to == from && draft == state.draft_from.is_some() {
         return Ok(CallToolResult::json(&describe_state(&project, &state)));
+    }
+    if draft && to == Phase::Manufacturing {
+        return Ok(refuse(
+            "phase_transition",
+            "a draft has no manufacturing phase; leave the draft first (draft: false)".into(),
+        ));
+    }
+    if let Some(passed) = state.draft_from.filter(|p| !draft && to > *p) {
+        return Ok(refuse(
+            "phase_transition",
+            format!(
+                "leaving a draft goes back to {} or earlier, so that the gates are passed for real",
+                passed.name()
+            ),
+        ));
     }
     if index(to) > index(from) + 1 {
         return Ok(refuse(
@@ -308,7 +332,7 @@ async fn handle_phase_transition(
     } else {
         Vec::new()
     };
-    if !gates::passed(&checks) {
+    if !draft && !gates::passed(&checks) {
         return Ok(reply(
             json!({ "transition": "refused", "from": from.name(), "to": to.name(), "checks": checks }),
             Vec::new(),
@@ -320,6 +344,8 @@ async fn handle_phase_transition(
     if let Some(reason) = waiver.filter(|_| to > from) {
         entry["accepted_incomplete_requirements"] = json!(reason);
     }
+    entry["draft"] = json!(draft);
+    state.draft_from = draft.then(|| state.draft_from.unwrap_or(from).min(to));
     state.phase = to;
     state.history.push(entry);
     save_state(&project.dir, &state)?;
@@ -357,6 +383,7 @@ async fn handle_transaction_rollback(
     };
     let from = state.phase;
     state.phase = serde_json::from_value(json!(target.phase)).unwrap_or_default();
+    state.draft_from = target.draft_from;
     state.history.push(json!({
         "event": "rollback", "from": from, "to": state.phase, "checkpoint": id, "at_ms": now_ms()
     }));
@@ -365,6 +392,20 @@ async fn handle_transaction_rollback(
     body["rollback"] = json!(restored);
     body["undo_with_checkpoint"] = json!(safety.id);
     Ok(CallToolResult::json(&body))
+}
+
+/// Engine tools whose output a fabricator or assembler would build from.
+fn is_production_export(tool: &str) -> bool {
+    tool.starts_with("export_gerber")
+        || matches!(
+            tool,
+            "export_manufacturing_package"
+                | "export_position_file"
+                | "export_bom"
+                | "export_ipc2581"
+                | "export_odb"
+                | "export_gencad"
+        )
 }
 
 /// Run a guided tool's `steps` in order, stopping at the first failure.
@@ -472,7 +513,7 @@ async fn handle_verify(
     args: Value,
     ctx: Arc<ToolContext>,
 ) -> anyhow::Result<CallToolResult> {
-    let (project, _) = match enter(&ctx, tool) {
+    let (project, state) = match enter(&ctx, tool) {
         Ok(entered) => entered,
         Err(refusal) => return Ok(refusal),
     };
@@ -505,7 +546,7 @@ async fn handle_verify(
         _ => anyhow::bail!("{tool} is not a verification tool"),
     };
     let (results, images) = report(&ctx, &project, &calls).await;
-    let mut body = json!({ "reports": results });
+    let mut body = json!({ "reports": results, "draft": state.draft_from.is_some() });
     if let Some(next) = gate {
         // The same checks phase_transition will apply, so there is no surprise.
         let checks = gates::check(&ctx, &project, next, None).await;
@@ -528,6 +569,12 @@ async fn handle_pcb_shell(args: Value, ctx: Arc<ToolContext>) -> anyhow::Result<
     let tool = args["tool"].as_str().unwrap_or_default();
     if let Some(true) = args["describe"].as_bool() {
         return Ok(CallToolResult::json(&engine::describe(tool)));
+    }
+    if state.draft_from.is_some() && is_production_export(tool) {
+        return Ok(refuse(
+            "pcb_shell",
+            format!("{tool} writes production files, which a draft never does"),
+        ));
     }
     if tool == "export_manufacturing_package" || tool.starts_with("export_gerber") {
         return Ok(refuse(
@@ -597,10 +644,16 @@ async fn handle_mfg_export_audit(
     args: Value,
     ctx: Arc<ToolContext>,
 ) -> anyhow::Result<CallToolResult> {
-    let (project, _) = match enter(&ctx, "mfg_export_audit") {
+    let (project, state) = match enter(&ctx, "mfg_export_audit") {
         Ok(entered) => entered,
         Err(refusal) => return Ok(refusal),
     };
+    if state.draft_from.is_some() {
+        return Ok(refuse(
+            "mfg_export_audit",
+            "a draft never writes production files".into(),
+        ));
+    }
     // Checked again here: the design may have changed since the phase was entered.
     let waiver = args["accept_incomplete_requirements"].as_str();
     let checks = gates::check(&ctx, &project, Phase::Manufacturing, waiver).await;
@@ -733,12 +786,14 @@ pub fn tools() -> Vec<ToolDef> {
         arc_tool!(
             "phase_transition",
             "Guided workflow: move to the next phase once its checks pass, or back to any earlier \
-             one. Phases: schematic, verification, board_setup, routing, manufacturing.",
+             one. Phases: schematic, verification, board_setup, routing, manufacturing. With \
+             draft: true the checks only report, for a rough layout such as sizing a board.",
             json!({
                 "type": "object",
                 "properties": {
                     "to": { "type": "string", "enum": ["schematic", "verification", "board_setup", "routing", "manufacturing"] },
-                    "accept_incomplete_requirements": { "type": "string", "description": "The user's reason for going on although requirements are INCOMPLETE; recorded. Never accepts a FAIL." }
+                    "accept_incomplete_requirements": { "type": "string", "description": "The user's reason for going on although requirements are INCOMPLETE; recorded. Never accepts a FAIL." },
+                    "draft": { "type": "boolean", "description": "true starts a draft: only when the user asks for a rough layout. A draft never reaches manufacturing or writes production files. false leaves it, with 'to' no later than the last phase really passed. Omit to stay as is." }
                 },
                 "required": ["to"]
             }),
